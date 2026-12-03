@@ -24,6 +24,7 @@
            #:*retained-progress-output-limit*
            #:*retained-report-limit*
            #:*shutdown-timeout-seconds*
+           #:current-job
            #:job
            #:job-aborted
            #:job-aborted-identifier

@@ -44,6 +44,10 @@
 (defvar *current-job* nil
   "The job the calling reusable worker is running, or NIL.")
 
+(defun current-job ()
+  "Return the job bound on the calling thread, or NIL outside a job run."
+  *current-job*)
+
 (defvar *current-run-token* nil
   "The run token guarding cancellation interrupts on the calling worker.")
 

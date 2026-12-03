@@ -37,6 +37,10 @@ The same outcome rules apply on pool workers and when running a job inline.
 condition report, timings, and progress. Prefer the snapshot when several
 fields must agree.
 
+Use =current-job= to retrieve the innermost job executing on the calling thread.
+It returns =nil= outside job execution. Pass the result as =:parent-job= to link
+nested work.
+
 * Admission
 
 =job-pool-submit= admits one job. =job-pool-submit-batch= admits a list of

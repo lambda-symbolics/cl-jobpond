@@ -275,6 +275,27 @@ abnormal exit still closes the pool, but leaves the original failure visible."
     ("MiXeD_case-9" . "mixed_case-9-5"))
   "Submitted job names paired with the identifier each must receive.")
 
+(defun tests--current-job ()
+  "Test that current-job returns the executing job during worker and inline runs."
+  (test-assert (null (cl-jobpond:current-job)) "the submitting thread has no current job")
+  (with-test-pool (pool :maximum-concurrency 1)
+    (flet ((observe (job)
+             "Return observations of current-job during nested inline execution."
+             (let* ((outer-p (eq job (cl-jobpond:current-job)))
+                    (inner   (job-pool-submit pool (lambda (inline-job)
+                                                     (eq inline-job (cl-jobpond:current-job)))
+                                               :inline-only-p t)))
+               (list outer-p
+                     (job-run-inline inner)
+                     (job-result inner)
+                     (eq job (cl-jobpond:current-job))))))
+      (let* ((job      (job-pool-submit pool #'observe))
+             (snapshot (job-await job :timeout-seconds 5)))
+        (test-assert (eq (getf snapshot :state) :completed) "the outer job completes")
+        (test-assert (equal (getf snapshot :result) '(t t t t))
+                     "nested inline execution has the expected current-job bindings"))))
+  nil)
+
 (defun tests--identifiers ()
   "Exercise identifier fragments derived from caller-supplied job names."
   (with-test-pool (pool :name                "cl-jobpond test identifiers"
@@ -1857,6 +1878,7 @@ publishing ~S, and bound token ~S is ~:[declined~;applied~]"
   "Run every cl-jobpond regression test."
   (setf *test-count* 0)
   (tests--execution)
+  (tests--current-job)
   (tests--identifiers)
   (tests--concurrency-bound)
   (tests--admission-bounds)
