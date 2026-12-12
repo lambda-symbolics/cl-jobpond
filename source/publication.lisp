@@ -277,7 +277,7 @@ interrupt delivered to this thread can prove it still belongs to this run."
                                    :report (princ-to-string condition)))))))
   nil)
 
-(defun job--execute-owned (job)
+(defun job--execute-guarded (job)
   "Run claimed JOB and settle any serious condition that escapes execution."
   (handler-case (job--execute job)
     (serious-condition (condition)
@@ -293,3 +293,22 @@ interrupt delivered to this thread can prove it still belongs to this run."
                 (job--force-terminal-failure job condition condition))))
         (serious-condition (publication-condition)
           (job--force-terminal-failure job condition publication-condition))))))
+
+(defun job--execute-owned (job)
+  "Settle an owned run even when an inline body or hook exits nonlocally."
+  (let ((returned-p nil))
+    (unwind-protect
+         (progn
+           (job--execute-guarded job)
+           (setf returned-p t))
+      (unless returned-p
+        ;; A queued cancellation owns its own publication. Only the running
+        ;; thread can have escaped from a running job's publication claim.
+        (when (with-lock-held ((job--lock job))
+                (eq (job--thread job) (current-thread)))
+          (let ((report "Nonlocal exit during job execution or publication."))
+            (unwind-protect
+                 (job--publish-terminal job :failed nil :report report)
+              (unless (job-terminal-p job)
+                (job--force-terminal-failure job report report))))))))
+  nil)

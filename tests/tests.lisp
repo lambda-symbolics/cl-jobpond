@@ -1605,6 +1605,37 @@ publishing ~S, and bound token ~S is ~:[declined~;applied~]"
       (test-assert (and (job-pool-close pool) (zerop (job-pool-active-count pool)))
                    "external close finishes after worker cleanup"))))
 
+(defun tests--inline-nonlocal-exit ()
+  "Preserve the caller's transfer while releasing a single live slot and its waiter."
+  (with-test-pool (pool :maximum-live-jobs 1 :maximum-batch-size 1 :maximum-concurrency 1)
+    (dolist (escape '(:body :hook))
+      (let* ((calls  0)
+             (job    (job-pool-submit
+                      pool
+                      (lambda (job)
+                        (declare (ignore job))
+                        (when (eq escape :body) (throw 'escape :body)))
+                      :inline-only-p t
+                      :terminal-result-function
+                      (lambda (job state result report)
+                        (declare (ignore job))
+                        (incf calls)
+                        (when (eq escape :hook) (throw 'escape :hook))
+                        (values result report state))))
+             (waiter (make-thread (lambda () (job-await-any (list job) :timeout-seconds 5)))))
+        (test-assert (tests--wait-until
+                      (lambda ()
+                        (with-lock-held ((cl-jobpond::job--lock job))
+                          (cl-jobpond::job--waiters job)))
+                      :timeout-seconds 2)
+                     "the waiter registers before the transfer")
+        (test-assert (eq escape (catch 'escape (job-run-inline job)))
+                     "the caller receives the original throw")
+        (test-assert (eq job (join-thread waiter)) "the transfer wakes the waiter")
+        (test-assert (and (= calls 1) (eq :failed (job-state job))
+                          (null (job-run-token job)) (zerop (job-pool-live-count pool)))
+                     "one publication settles the escaped run and frees its slot")))))
+
 (defun tests--inline-serious-failure ()
   "Settle claimed inline failures and wake an installed waiter even if the hook fails."
   (with-test-pool (pool :name "cl-jobpond test inline failure" :start-threads-p nil)
@@ -1924,6 +1955,7 @@ publishing ~S, and bound token ~S is ~:[declined~;applied~]"
   (tests--ownership-protocol)
   (tests--late-completion-downgrade)
   (tests--worker-close)
+  (tests--inline-nonlocal-exit)
   (tests--terminal-result-hook)
   (tests--host-admission)
   (tests--host-admission-races)
