@@ -139,6 +139,13 @@ available even after closure, allowing a sender to resolve an uncertain send."
          (setf (getf data :messages) (append (getf data :messages) (list message)))
          (values message nil))))))
 
+(defun mailbox--first-queued (data receiver)
+  "Find the oldest queued message addressed to RECEIVER."
+  (find-if (lambda (message)
+             (and (equal receiver (getf message :receiver))
+                  (eq (getf message :state) ':queued)))
+           (getf data :messages)))
+
 (defun mailbox-receive (mailbox &key receiver id)
   "Claim the oldest queued message for RECEIVER, optionally restricted to ID.
 The returned TOKEN belongs to this delivery. No capacity is released until ACK
@@ -147,18 +154,17 @@ or an explicit cancellation, and a claimed message is never redelivered implicit
   (durable-state--transaction
    mailbox
    (lambda (data)
-     (when (getf data :closed) (durable-state--fail ':closed))
      (let ((message (if id (durable-state--record data :messages id)
-                        (find-if (lambda (m) (and (equal receiver (getf m :receiver))
-                                                  (eq (getf m :state) ':queued)))
-                                 (getf data :messages)))))
-       (when message
-         (unless (equal receiver (getf message :receiver))
-           (durable-state--fail ':receiver id))
-         (unless (eq (getf message :state) ':queued) (durable-state--fail ':not-queued id))
-         (setf (getf message :state) ':delivered
-               (getf message :token) (durable-state--token data))
-         message)))))
+                        (mailbox--first-queued data receiver))))
+       (unless (equal receiver (getf message :receiver))
+         (durable-state--fail ':receiver id))
+       (unless (eq (getf message :state) ':queued) (durable-state--fail ':not-queued id))
+       (setf (getf message :state) ':delivered
+             (getf message :token) (durable-state--token data))
+       message))
+   :when (lambda (data)
+           (when (getf data :closed) (durable-state--fail ':closed))
+           (or id (mailbox--first-queued data receiver)))))
 
 (defun mailbox-ack (mailbox &key id receiver token result)
   "Acknowledge delivery using its receiver and current token, retaining optional RESULT.

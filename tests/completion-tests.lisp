@@ -357,9 +357,17 @@
 
 (defun completion-tests--claim ()
   "Distinguish an empty selection from exact and FIFO claims."
-  (let ((subscription (cl-jobpond:make-completion-subscription)))
+  (let* ((writes       0)
+         (subscription (cl-jobpond:make-completion-subscription
+                        :store (lambda (data) (declare (ignore data)) (incf writes)))))
+    (coordination--check (null (cl-jobpond:completion-subscription-claim subscription)))
+    (coordination--check (zerop writes))
     (dolist (id '("one" "two" "three" "four"))
       (cl-jobpond:completion-subscription-replay subscription (completion-tests--snapshot id ':completed)))
+    (coordination--check
+     (null (cl-jobpond:mailbox-receive (cl-jobpond:completion-subscription-mailbox subscription)
+                                       :receiver "other")))
+    (coordination--check (= 4 writes))
     (coordination--check (null (cl-jobpond:completion-subscription-claim subscription :ids nil)))
     (coordination--fails ':not-found
       (cl-jobpond:completion-subscription-claim subscription :ids '("missing")))
@@ -371,7 +379,8 @@
       (coordination--fails ':not-queued
         (cl-jobpond:completion-subscription-claim subscription :ids '("three")))
       (coordination--check
-       (equal '("one" "four") (ids (cl-jobpond:completion-subscription-claim subscription)))))))
+       (equal '("one" "four") (ids (cl-jobpond:completion-subscription-claim subscription))))
+      (coordination--check (= 8 writes)))))
 
 (defun run-completion-tests ()
   "Run completion publication, concurrency, restore and failure checks."
