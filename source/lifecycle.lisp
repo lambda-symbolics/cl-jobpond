@@ -299,9 +299,9 @@ owner through the same shutdown, so concurrent close calls agree on one answer."
   "Cancel every job of POOL, stop its threads, and report complete shutdown.
 
 Return T only when the pool reached :CLOSED, with no worker, monitor or
-cancellation delivery thread running. Return NIL when a thread outlived
-*SHUTDOWN-TIMEOUT-SECONDS*, in which case the pool stays :CLOSING and a later
-call may finish the job.
+cancellation delivery thread running. Return NIL if a thread outlives
+*SHUTDOWN-TIMEOUT-SECONDS* or the caller is itself a pool thread. In either
+case the pool stays :CLOSING and a later call may finish the job.
 
 Closing is graceful in the sense that every admitted job becomes terminal and
 every waiter is woken: queued jobs publish :ABORTED, running jobs are interrupted
@@ -362,7 +362,9 @@ the close owner and the others wait for its result."
       (when (and (not (eq thread (current-thread)))
                  (not (thread-alive-p thread)))
         (join-thread thread)))
-    (let ((live (job-pool--live-threads threads)))
+    ;; A worker cannot wait for itself, but still owns its active slot until
+    ;; it returns from the listener and unwinds the worker loop.
+    (let ((live (remove-if-not #'thread-alive-p threads)))
       (with-lock-held ((job-pool--lock pool))
         (setf (job-pool--worker-threads pool)
               (intersection live (job-pool--worker-threads pool) :test #'eq)

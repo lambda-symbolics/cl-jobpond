@@ -1577,6 +1577,34 @@ publishing ~S, and bound token ~S is ~:[declined~;applied~]"
         (tests--gate-open release))))
   nil)
 
+(defun tests--worker-close ()
+  "Keep a closing worker accounted for until its listener returns."
+  (with-test-pool (pool :maximum-concurrency 1)
+    (let ((closed  (tests--make-gate))
+          (release (tests--make-gate))
+          (result  nil))
+      (job-pool-add-listener
+       pool
+       (lambda (channel event)
+         (when (and (eq channel :job-lifecycle) (eq (getf event :status) :completed))
+           (setf result (job-pool-close pool))
+           (tests--gate-open closed)
+           (tests--gate-await release))))
+      (unwind-protect
+           (progn
+             (job-pool-submit pool (constantly 42))
+             (test-assert (tests--gate-await closed :timeout-seconds 5)
+                          "the worker returns from close without waiting for itself")
+             (test-assert (and (null result) (eq :closing (job-pool-lifecycle-state pool))
+                               (= 1 (job-pool-active-count pool)))
+                          "the worker still owns its slot during close")
+             (test-assert (handler-case (progn (job-pool-refresh pool) nil)
+                            (job-pool-closed () t))
+                          "refresh refuses a worker still in its listener"))
+        (tests--gate-open release))
+      (test-assert (and (job-pool-close pool) (zerop (job-pool-active-count pool)))
+                   "external close finishes after worker cleanup"))))
+
 (defun tests--inline-serious-failure ()
   "Settle claimed inline failures and wake an installed waiter even if the hook fails."
   (with-test-pool (pool :name "cl-jobpond test inline failure" :start-threads-p nil)
@@ -1895,6 +1923,7 @@ publishing ~S, and bound token ~S is ~:[declined~;applied~]"
   (tests--cancellation-before-body-entry)
   (tests--ownership-protocol)
   (tests--late-completion-downgrade)
+  (tests--worker-close)
   (tests--terminal-result-hook)
   (tests--host-admission)
   (tests--host-admission-races)
