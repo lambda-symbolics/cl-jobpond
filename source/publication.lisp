@@ -91,21 +91,6 @@ hook cannot revive a job by answering :RUNNING."
                   (if (job--terminal-state-p hook-state) hook-state state)))
         (values result report state))))
 
-(defun job--force-terminal-record (job state report)
-  "Return the host terminal record for a forced failure, or NIL when it fails.
-
-The forced path must not be able to fail, so the hook runs inside a handler that
-discards every condition, and its state and report answers are ignored: this path
-has already decided both. A host whose hook fails here loses the detail of the
-record, never the terminal state."
-  (let ((hook (job-terminal-result-function job)))
-    (if hook
-        (handler-case
-            (values (funcall hook job state nil report))
-          (serious-condition ()
-            nil))
-        nil)))
-
 
 ;;;; -- Terminal Publication --
 
@@ -206,14 +191,14 @@ terminal, so a lost broadcast cannot strand them."
             (format nil "Job failure: ~A; publication failure: ~A"
                      (job--condition-report execution-condition)
                      (job--condition-report publication-condition))))
-         (result (job--force-terminal-record job state report))
          (event  nil))
     (with-lock-held ((job--lock job))
       (unless (job--terminal-state-p (job-state job))
         (job--compact-progress job state)
         (setf (job-state job) state
               (job--publication-claimed-p job) nil
-              (job-result job) result
+              ;; Never replay a host hook that may already have performed effects.
+              (job-result job) nil
               (job-condition-report job) report
               (job-ended-at job) (get-internal-real-time)
               (job--thread job) nil

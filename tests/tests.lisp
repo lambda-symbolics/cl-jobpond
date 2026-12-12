@@ -1463,19 +1463,21 @@ publishing ~S, and bound token ~S is ~:[declined~;applied~]"
       (tests--await-completed job)
       (test-assert (eq (job-state job) :completed)
                    "the hook cannot revive a job with a non-terminal state"))
-    (let ((job (job-pool-submit
-                pool
-                (lambda (job) (declare (ignore job)) :body-value)
-                :name "rude-hook"
-                :terminal-result-function
-                (lambda (job state result report)
-                  (declare (ignore job state result report))
-                  (error "hook refused")))))
+    (let* ((calls 0)
+           (job   (job-pool-submit
+                   pool (constantly :body-value)
+                   :name "rude-hook"
+                   :terminal-result-function
+                   (lambda (job state result report)
+                     (declare (ignore job state result report))
+                     (incf calls)
+                     (error "hook refused")))))
       (tests--await-completed job)
       (test-assert (eq (job-state job) :failed)
                    "a hook that signals still leaves the job terminal")
       (test-assert (null (job-result job))
-                   "a hook that signals twice yields no record")
+                   "a hook that signals yields no record")
+      (test-assert (= calls 1) "forced publication never replays the hook")
       (test-assert (search "hook refused" (job-condition-report job))
                    "a forced failure reports the hook condition")))
   (let ((release (tests--make-gate))
