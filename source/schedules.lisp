@@ -177,18 +177,34 @@ new ID for a replacement version; cancelled IDs cannot be silently resurrected."
        (setf (getf data :schedules) (append (getf data :schedules) (list record)))
        record))))
 
-(defun scheduler--enqueue (data schedule &key discriminator now event-data)
-  "Enqueue one occurrence unless its stable ID was previously retained."
-  (let ((identity (list (getf schedule :id) (getf schedule :version) discriminator)))
-    (unless (find identity (getf data :wakeups) :key (lambda (w) (getf w :id)) :test #'equal)
-      (when (>= (length (getf data :wakeups)) (getf data :capacity))
-        (durable-state--fail ':capacity identity))
-      (let ((wakeup (list :id identity :schedule (getf schedule :id)
-                          :version (getf schedule :version) :payload (getf schedule :payload)
-                          :event-data event-data :created-at now :state :pending
-                          :token nil :result nil :cancelled nil)))
-        (setf (getf data :wakeups) (append (getf data :wakeups) (list wakeup)))
-        wakeup))))
+(defun scheduler--wakeup-index (data)
+  "Index retained identities once for a batch on the private transaction draft."
+  (let ((index (make-hash-table :test 'equal)))
+    (dolist (wakeup (getf data :wakeups) index)
+      (setf (gethash (getf wakeup :id) index) wakeup))))
+
+(defun scheduler--new-wakeup (data index schedule &key discriminator now event-data)
+  "Reserve a new occurrence in INDEX, returning NIL for an identical replay."
+  (let* ((identity (list (getf schedule :id) (getf schedule :version) discriminator))
+         (old      (gethash identity index)))
+    (when old
+      (unless (equal event-data (getf old :event-data))
+        (durable-state--fail ':identity-conflict identity))
+      (return-from scheduler--new-wakeup nil))
+    (when (>= (hash-table-count index) (getf data :capacity))
+      (durable-state--fail ':capacity identity))
+    (setf (gethash identity index)
+          (list :id identity :schedule (getf schedule :id)
+                :version (getf schedule :version) :payload (getf schedule :payload)
+                :event-data event-data :created-at now :state :pending
+                :token nil :result nil :cancelled nil))))
+
+(defun scheduler--append-wakeups (data reversed)
+  "Splice REVERSED onto the private draft in FIFO order and return the new records."
+  (when reversed
+    (let ((new (nreverse reversed)))
+      (setf (getf data :wakeups) (nconc (getf data :wakeups) new))
+      new)))
 
 (defun scheduler-wake (scheduler &key now)
   "Materialize due time wakeups atomically, returning newly enqueued records.
@@ -201,7 +217,8 @@ due occurrence, refusing the entire transaction if retention capacity is exceede
      scheduler
      (lambda (data)
        (scheduler--open data)
-       (let ((new nil))
+       (let ((index (scheduler--wakeup-index data))
+             (new   nil))
          (dolist (schedule (getf data :schedules))
            (let ((next (getf schedule :next)) (interval (getf schedule :interval)))
              (when (and (not (getf schedule :cancelled)) next (<= next now))
@@ -218,12 +235,12 @@ due occurrence, refusing the entire transaction if retention capacity is exceede
                                 (:skip
                                  (when (= latest now) (list latest))))))
                  (dolist (time times)
-                   (let ((wakeup (scheduler--enqueue data schedule
-                                                     :discriminator (list :time time)
-                                                     :now           now)))
+                   (let ((wakeup (scheduler--new-wakeup data index schedule
+                                                        :discriminator (list :time time)
+                                                        :now           now)))
                      (when wakeup (push wakeup new))))
                  (setf (getf schedule :next) (and interval (+ latest interval)))))))
-         (nreverse new))))))
+         (scheduler--append-wakeups data new))))))
 
 (defun scheduler-event (scheduler &key event id payload)
   "Deliver one stable external event ID, enqueueing each matching active schedule once."
@@ -234,20 +251,17 @@ due occurrence, refusing the entire transaction if retention capacity is exceede
      scheduler
      (lambda (data)
        (scheduler--open data)
-       (let ((new nil))
+       (let ((index (scheduler--wakeup-index data))
+             (new   nil))
          (dolist (schedule (getf data :schedules))
            (when (and (eq (getf schedule :mode) ':event)
                       (equal event (getf schedule :event)) (not (getf schedule :cancelled)))
-             (let* ((identity (list (getf schedule :id) (getf schedule :version) (list :event id)))
-                    (old      (find identity (getf data :wakeups) :key (lambda (w) (getf w :id)) :test #'equal)))
-               (when (and old (not (equal payload (getf old :event-data))))
-                 (durable-state--fail ':identity-conflict identity))
-               (let ((wakeup (scheduler--enqueue data schedule
-                                                 :discriminator (list :event id)
-                                                 :now           now
-                                                 :event-data    payload)))
-                 (when wakeup (push wakeup new))))))
-         (nreverse new))))))
+             (let ((wakeup (scheduler--new-wakeup data index schedule
+                                                  :discriminator (list :event id)
+                                                  :now           now
+                                                  :event-data    payload)))
+               (when wakeup (push wakeup new)))))
+         (scheduler--append-wakeups data new))))))
 
 (defun scheduler--first-pending (data)
   "Find the first pending wakeup in enqueue order."

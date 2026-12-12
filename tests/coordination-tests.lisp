@@ -101,6 +101,18 @@
     (let ((before (cl-jobpond:scheduler-snapshot scheduler)))
       (coordination--fails ':capacity (cl-jobpond:scheduler-wake scheduler :now 20))
       (coordination--check (equal before (cl-jobpond:scheduler-snapshot scheduler)))))
+  (let ((scheduler (cl-jobpond:make-scheduler :capacity 4)))
+    (cl-jobpond:scheduler-add scheduler :id "ticks" :version "v" :at 1 :interval 1
+                              :missed-policy ':all)
+    (cl-jobpond:scheduler-wake scheduler :now 1)
+    (let ((before (cl-jobpond:scheduler-snapshot scheduler)))
+      (coordination--fails ':capacity (cl-jobpond:scheduler-wake scheduler :now 5))
+      (coordination--check (equal before (cl-jobpond:scheduler-snapshot scheduler))))
+    (flet ((tick (record) (second (third (getf record :id)))))
+      (coordination--check
+       (equal '(2 3 4) (mapcar #'tick (cl-jobpond:scheduler-wake scheduler :now 4))))
+      (coordination--check
+       (equal '(1 2 3 4) (loop repeat 4 collect (tick (cl-jobpond:scheduler-claim scheduler)))))))
   (dolist (policy '(:all :latest :skip))
     (let ((scheduler (cl-jobpond:make-scheduler)))
       (cl-jobpond:scheduler-add scheduler :id "once" :version "v1" :at 3 :missed-policy policy)
